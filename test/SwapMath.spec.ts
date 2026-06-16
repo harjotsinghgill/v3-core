@@ -31,7 +31,8 @@ describe('SwapMath', () => {
         priceTarget,
         liquidity,
         amount,
-        fee
+        fee,
+        false
       )
 
       expect(amountIn).to.eq('9975124224178055')
@@ -63,7 +64,8 @@ describe('SwapMath', () => {
         priceTarget,
         liquidity,
         amount,
-        fee
+        fee,
+        false
       )
 
       expect(amountIn).to.eq('9975124224178055')
@@ -95,7 +97,8 @@ describe('SwapMath', () => {
         priceTarget,
         liquidity,
         amount,
-        fee
+        fee,
+        false
       )
 
       expect(amountIn).to.eq('999400000000000000')
@@ -127,7 +130,8 @@ describe('SwapMath', () => {
         priceTarget,
         liquidity,
         amount,
-        fee
+        fee,
+        false
       )
 
       expect(amountIn).to.eq('2000000000000000000')
@@ -151,7 +155,8 @@ describe('SwapMath', () => {
         BigNumber.from('1452870262520218020823638996'),
         '159344665391607089467575320103',
         '-1',
-        1
+        1,
+        false
       )
       expect(amountIn).to.eq('1')
       expect(feeAmount).to.eq('1')
@@ -165,7 +170,8 @@ describe('SwapMath', () => {
         BigNumber.from('1'),
         '1',
         '3915081100057732413702495386755767',
-        1
+        1,
+        false
       )
       expect(amountIn).to.eq('39614081257132168796771975168')
       expect(feeAmount).to.eq('39614120871253040049813')
@@ -180,7 +186,8 @@ describe('SwapMath', () => {
         '79887613182836312',
         '1985041575832132834610021537970',
         '10',
-        1872
+        1872,
+        false
       )
       expect(amountIn).to.eq('0')
       expect(feeAmount).to.eq('10')
@@ -201,7 +208,8 @@ describe('SwapMath', () => {
         sqrtPTarget,
         liquidity,
         amountRemaining,
-        feePips
+        feePips,
+        false
       )
       expect(amountOut).to.eq(0)
       expect(sqrtQ).to.eq(sqrtPTarget)
@@ -222,7 +230,8 @@ describe('SwapMath', () => {
         sqrtPTarget,
         liquidity,
         amountRemaining,
-        feePips
+        feePips,
+        false
       )
       expect(amountOut).to.eq(26214)
       expect(sqrtQ).to.eq(sqrtPTarget)
@@ -238,7 +247,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(101, 100),
             expandTo18Decimals(2),
             expandTo18Decimals(1),
-            600
+            600,
+            false
           )
         )
       })
@@ -249,7 +259,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(99, 100),
             expandTo18Decimals(2),
             expandTo18Decimals(1),
-            600
+            600,
+            false
           )
         )
       })
@@ -260,7 +271,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(101, 100),
             expandTo18Decimals(2),
             expandTo18Decimals(1).mul(-1),
-            600
+            600,
+            false
           )
         )
       })
@@ -271,7 +283,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(99, 100),
             expandTo18Decimals(2),
             expandTo18Decimals(1).mul(-1),
-            600
+            600,
+            false
           )
         )
       })
@@ -282,7 +295,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(1010, 100),
             expandTo18Decimals(2),
             1000,
-            600
+            600,
+            false
           )
         )
       })
@@ -293,7 +307,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(99, 1000),
             expandTo18Decimals(2),
             1000,
-            600
+            600,
+            false
           )
         )
       })
@@ -304,7 +319,8 @@ describe('SwapMath', () => {
             encodePriceSqrt(1010, 100),
             expandTo18Decimals(2),
             1000,
-            600
+            600,
+            false
           )
         )
       })
@@ -315,10 +331,127 @@ describe('SwapMath', () => {
             encodePriceSqrt(99, 1000),
             expandTo18Decimals(2),
             1000,
-            600
+            600,
+            false
           )
         )
       })
+    })
+  })
+
+  // Stable-fee fork: SELL direction (RWA in, stable out) skims the fee from the stable OUTPUT.
+  // For these tests the swap is one-for-zero (price increasing), i.e. input is token1 (RWA) and output is token0 (stable).
+  describe('#computeSwapStep fee-on-output (SELL)', () => {
+    const Q1E6 = BigNumber.from(1_000_000)
+    function ceilDiv(a: BigNumber, b: BigNumber): BigNumber {
+      return a.add(b).sub(1).div(b)
+    }
+
+    it('feePips = 0 yields zero fee and gross == net output (exact in)', async () => {
+      const { amountIn, amountOut, feeAmount } = await swapMath.computeSwapStep(
+        encodePriceSqrt(1, 1),
+        encodePriceSqrt(101, 100),
+        expandTo18Decimals(2),
+        expandTo18Decimals(1),
+        0,
+        true
+      )
+      expect(feeAmount).to.eq(0)
+      expect(amountIn).to.be.gt(0)
+      expect(amountOut).to.be.gt(0)
+    })
+
+    it('zero liquidity yields all-zero result', async () => {
+      const { amountIn, amountOut, feeAmount } = await swapMath.computeSwapStep(
+        encodePriceSqrt(1, 1),
+        encodePriceSqrt(101, 100),
+        0,
+        expandTo18Decimals(1),
+        3000,
+        true
+      )
+      expect(amountIn).to.eq(0)
+      expect(amountOut).to.eq(0)
+      expect(feeAmount).to.eq(0)
+    })
+
+    it('exact input partial fill consumes the entire input and skims fee from gross output', async () => {
+      const feePips = 3000 // 0.30%
+      // target far away so the swap is liquidity/amount limited (partial fill, does not reach target)
+      const { amountIn, amountOut, feeAmount, sqrtQ } = await swapMath.computeSwapStep(
+        encodePriceSqrt(1, 1),
+        encodePriceSqrt(1000, 100),
+        expandTo18Decimals(2),
+        expandTo18Decimals(1),
+        feePips,
+        true
+      )
+      // full RWA input is consumed (no fee carved from the input side)
+      expect(amountIn).to.eq(expandTo18Decimals(1))
+      // did not reach the price target
+      expect(sqrtQ).to.be.lt(encodePriceSqrt(1000, 100))
+      // fee is ceil(grossOut * feePips / 1e6), grossOut = net + fee
+      const grossOut = amountOut.add(feeAmount)
+      expect(feeAmount).to.eq(ceilDiv(grossOut.mul(feePips), Q1E6))
+      expect(amountOut).to.eq(grossOut.sub(feeAmount))
+    })
+
+    it('exact output delivers exactly the requested net and grosses up the curve output', async () => {
+      const feePips = 3000
+      const net = expandTo18Decimals(1)
+      const { amountIn, amountOut, feeAmount, sqrtQ } = await swapMath.computeSwapStep(
+        encodePriceSqrt(1, 1),
+        encodePriceSqrt(10000, 100),
+        expandTo18Decimals(2),
+        net.mul(-1),
+        feePips,
+        true
+      )
+      // user receives exactly the requested net stable
+      expect(amountOut).to.eq(net)
+      // did not need to reach the far target
+      expect(sqrtQ).to.be.lt(encodePriceSqrt(10000, 100))
+      // gross output = net + fee, fee = ceil(gross * feePips / 1e6)
+      const grossOut = amountOut.add(feeAmount)
+      expect(feeAmount).to.eq(ceilDiv(grossOut.mul(feePips), Q1E6))
+      expect(amountIn).to.be.gt(0)
+    })
+
+    it('exact output capped at the price target produces a partial (gross) fill with fee on gross', async () => {
+      const feePips = 3000
+      // request a very large net output so the curve hits the (nearby) target first
+      const { amountOut, feeAmount, sqrtQ } = await swapMath.computeSwapStep(
+        encodePriceSqrt(1, 1),
+        encodePriceSqrt(101, 100),
+        expandTo18Decimals(2),
+        expandTo18Decimals(1000000).mul(-1),
+        feePips,
+        true
+      )
+      // reached the price target (partial fill of the requested output)
+      expect(sqrtQ).to.eq(encodePriceSqrt(101, 100))
+      const grossOut = amountOut.add(feeAmount)
+      expect(feeAmount).to.eq(ceilDiv(grossOut.mul(feePips), Q1E6))
+    })
+
+    it('net received matches vanilla gross output times (1 - feeRate) within rounding (differential)', async () => {
+      const feePips = 3000
+      const price = encodePriceSqrt(1, 1)
+      const target = encodePriceSqrt(101, 100)
+      const liquidity = expandTo18Decimals(2)
+      const amount = expandTo18Decimals(1)
+      // vanilla (fee-on-input) gross curve output for the same one-for-zero exact-in step, fee disabled to get gross
+      const vanillaGross = await swapMath.computeSwapStep(price, target, liquidity, amount, 0, false)
+      // stable-fee (fee-on-output) for the same inputs
+      const stableFee = await swapMath.computeSwapStep(price, target, liquidity, amount, feePips, true)
+      // both consume the same input (full, fee not carved from input) and reach the same price
+      expect(stableFee.sqrtQ).to.eq(vanillaGross.sqrtQ)
+      expect(stableFee.amountIn).to.eq(vanillaGross.amountIn)
+      // net out = gross - ceil(gross * feeRate)
+      const grossOut = vanillaGross.amountOut
+      const expectedFee = ceilDiv(grossOut.mul(feePips), Q1E6)
+      expect(stableFee.feeAmount).to.eq(expectedFee)
+      expect(stableFee.amountOut).to.eq(grossOut.sub(expectedFee))
     })
   })
 })

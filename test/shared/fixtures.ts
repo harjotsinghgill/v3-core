@@ -14,8 +14,13 @@ interface FactoryFixture {
 }
 
 async function factoryFixture(): Promise<FactoryFixture> {
+  // stable-fee fork: pool creation code lives in a standalone deployer. Wire: deploy deployer -> deploy factory with
+  // the deployer address -> bind the factory to the deployer (one-time).
+  const poolDeployerFactory = await ethers.getContractFactory('UniswapV3PoolDeployer')
+  const poolDeployer = await poolDeployerFactory.deploy()
   const factoryFactory = await ethers.getContractFactory('UniswapV3Factory')
-  const factory = (await factoryFactory.deploy()) as UniswapV3Factory
+  const factory = (await factoryFactory.deploy(poolDeployer.address)) as UniswapV3Factory
+  await poolDeployer.setFactoryAddress(factory.address)
   return { factory }
 }
 
@@ -47,7 +52,8 @@ interface PoolFixture extends TokensAndFactoryFixture {
     fee: number,
     tickSpacing: number,
     firstToken?: TestERC20,
-    secondToken?: TestERC20
+    secondToken?: TestERC20,
+    stableIsToken0?: boolean
   ): Promise<MockTimeUniswapV3Pool>
 }
 
@@ -74,14 +80,15 @@ export const poolFixture: Fixture<PoolFixture> = async function (): Promise<Pool
     factory,
     swapTargetCallee,
     swapTargetRouter,
-    createPool: async (fee, tickSpacing, firstToken = token0, secondToken = token1) => {
+    createPool: async (fee, tickSpacing, firstToken = token0, secondToken = token1, stableIsToken0 = true) => {
       const mockTimePoolDeployer = (await MockTimeUniswapV3PoolDeployerFactory.deploy()) as MockTimeUniswapV3PoolDeployer
       const tx = await mockTimePoolDeployer.deploy(
         factory.address,
         firstToken.address,
         secondToken.address,
         fee,
-        tickSpacing
+        tickSpacing,
+        stableIsToken0
       )
 
       const receipt = await tx.wait()

@@ -9,7 +9,8 @@ contract SwapMathTest {
         uint160 sqrtPTarget,
         uint128 liquidity,
         int256 amountRemaining,
-        uint24 feePips
+        uint24 feePips,
+        bool feeOnOutput
     )
         external
         pure
@@ -20,7 +21,7 @@ contract SwapMathTest {
             uint256 feeAmount
         )
     {
-        return SwapMath.computeSwapStep(sqrtP, sqrtPTarget, liquidity, amountRemaining, feePips);
+        return SwapMath.computeSwapStep(sqrtP, sqrtPTarget, liquidity, amountRemaining, feePips, feeOnOutput);
     }
 
     function getGasCostOfComputeSwapStep(
@@ -28,10 +29,11 @@ contract SwapMathTest {
         uint160 sqrtPTarget,
         uint128 liquidity,
         int256 amountRemaining,
-        uint24 feePips
+        uint24 feePips,
+        bool feeOnOutput
     ) external view returns (uint256) {
         uint256 gasBefore = gasleft();
-        SwapMath.computeSwapStep(sqrtP, sqrtPTarget, liquidity, amountRemaining, feePips);
+        SwapMath.computeSwapStep(sqrtP, sqrtPTarget, liquidity, amountRemaining, feePips, feeOnOutput);
         return gasBefore - gasleft();
     }
 }

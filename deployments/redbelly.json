@@ -1,0 +1,17 @@
+{
+  "network": "redbelly",
+  "chainId": 151,
+  "poolDeployer": "0x641B3555aD15591b305ed23f4376f474629B0554",
+  "factory": "0x9a9d43880A46e9E329A3Aca279DaD1288e45AE2B",
+  "fee": 3000,
+  "tickSpacing": 60,
+  "stable": "0x54a210e824B0F89dA988E4B5586440aB354f0e46",
+  "rwa": "0x2953D83AcD135285EA1C8a7815644A7EA4F5f312",
+  "pool": "0x4243F4A27d5d5fc87e3F3C0660b1359611072F42",
+  "token0": "0x2953D83AcD135285EA1C8a7815644A7EA4F5f312",
+  "token1": "0x54a210e824B0F89dA988E4B5586440aB354f0e46",
+  "stableIsToken0": false,
+  "minTick": -887220,
+  "maxTick": 887220,
+  "stableDecimals": 6
+}

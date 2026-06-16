@@ -28,16 +28,37 @@ interface IUniswapV3Factory {
     /// @param tickSpacing The minimum number of ticks between initialized ticks for pools created with the given fee
     event FeeAmountEnabled(uint24 indexed fee, int24 indexed tickSpacing);
 
+    /// @notice Emitted when a token's stablecoin registration status changes
+    /// @param token The token whose status changed
+    /// @param approved True if the token is now an approved stablecoin, false otherwise
+    event StablecoinSet(address indexed token, bool approved);
+
     /// @notice Returns the current owner of the factory
     /// @dev Can be changed by the current owner via setOwner
     /// @return The address of the factory owner
     function owner() external view returns (address);
+
+    /// @notice Returns the standalone pool deployer that holds the pool creation code and is the CREATE2 deployer
+    /// of every pool. Off-chain/periphery pool address derivation must use this address, not the factory address.
+    /// @return The address of the pool deployer
+    function poolDeployer() external view returns (address);
 
     /// @notice Returns the tick spacing for a given fee amount, if enabled, or 0 if not enabled
     /// @dev A fee amount can never be removed, so this value should be hard coded or cached in the calling context
     /// @param fee The enabled fee, denominated in hundredths of a bip. Returns 0 in case of unenabled fee
     /// @return The tick spacing
     function feeAmountTickSpacing(uint24 fee) external view returns (int24);
+
+    /// @notice Returns whether a token is a governance-registered stablecoin eligible to be token0/token1 stable leg
+    /// @param token The token to query
+    /// @return True if the token is an approved stablecoin
+    function isStablecoin(address token) external view returns (bool);
+
+    /// @notice Sets the stablecoin registration status of a token (owner only)
+    /// @dev Reverts for the zero address. Every pool must contain exactly one registered stablecoin.
+    /// @param token The token to register or deregister
+    /// @param approved True to register as a stablecoin, false to deregister
+    function setStablecoin(address token, bool approved) external;
 
     /// @notice Returns the pool address for a given pair of tokens and a fee, or address 0 if it does not exist
     /// @dev tokenA and tokenB may be passed in either token0/token1 or token1/token0 order
@@ -56,8 +77,10 @@ interface IUniswapV3Factory {
     /// @param tokenB The other of the two tokens in the desired pool
     /// @param fee The desired fee for the pool
     /// @dev tokenA and tokenB may be passed in either order: token0/token1 or token1/token0. tickSpacing is retrieved
-    /// from the fee. The call will revert if the pool already exists, the fee is invalid, or the token arguments
-    /// are invalid.
+    /// from the fee. Stable-fee fork: exactly one of the two tokens must be a registered stablecoin and the other
+    /// (the RWA) must have decimals() == 0. Address-sort ordering is preserved (token0 = lower address); the pool
+    /// records which slot holds the stable via stableIsToken0(). The call reverts if the pool already exists, the fee
+    /// is invalid, the token arguments are invalid, the stablecoin constraint is violated, or RWA decimals != 0.
     /// @return pool The address of the newly created pool
     function createPool(
         address tokenA,

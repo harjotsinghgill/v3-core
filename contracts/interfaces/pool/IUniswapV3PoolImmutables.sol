@@ -32,4 +32,18 @@ interface IUniswapV3PoolImmutables {
     /// also prevents out-of-range liquidity from being used to prevent adding in-range liquidity to a pool
     /// @return The max amount of liquidity per tick
     function maxLiquidityPerTick() external view returns (uint128);
+
+    /// @notice Stable-fee fork: whether the registered stablecoin is token0 (true) or token1 (false)
+    /// @dev Set once at deployment. All swap and protocol fees accrue in the stablecoin slot; the other token's fee
+    /// accumulators (feeGrowthGlobal, feeGrowthOutside, feeGrowthInside, tokensOwed) never grow from fees.
+    /// @return True if token0 is the stablecoin, false if token1 is the stablecoin
+    function stableIsToken0() external view returns (bool);
+
+    /// @notice Stable-fee fork: the pool's stablecoin (the token in which all fees are denominated)
+    /// @return The stablecoin token address (token0 if stableIsToken0, else token1)
+    function stable() external view returns (address);
+
+    /// @notice Stable-fee fork: the pool's RWA token (decimals() == 0)
+    /// @return The RWA token address (token1 if stableIsToken0, else token0)
+    function rwa() external view returns (address);
 }

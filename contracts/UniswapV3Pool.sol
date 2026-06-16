@@ -53,6 +53,9 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
     /// @inheritdoc IUniswapV3PoolImmutables
     uint128 public immutable override maxLiquidityPerTick;
 
+    /// @inheritdoc IUniswapV3PoolImmutables
+    bool public immutable override stableIsToken0;
+
     struct Slot0 {
         // the current price
         uint160 sqrtPriceX96;
@@ -116,10 +119,20 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
 
     constructor() {
         int24 _tickSpacing;
-        (factory, token0, token1, fee, _tickSpacing) = IUniswapV3PoolDeployer(msg.sender).parameters();
+        (factory, token0, token1, fee, _tickSpacing, stableIsToken0) = IUniswapV3PoolDeployer(msg.sender).parameters();
         tickSpacing = _tickSpacing;
 
         maxLiquidityPerTick = Tick.tickSpacingToMaxLiquidityPerTick(_tickSpacing);
+    }
+
+    /// @inheritdoc IUniswapV3PoolImmutables
+    function stable() external view override returns (address) {
+        return stableIsToken0 ? token0 : token1;
+    }
+
+    /// @inheritdoc IUniswapV3PoolImmutables
+    function rwa() external view override returns (address) {
+        return stableIsToken0 ? token1 : token0;
     }
 
     /// @dev Common checks for valid tick inputs.
@@ -618,7 +631,8 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
             SwapCache({
                 liquidityStart: liquidity,
                 blockTimestamp: _blockTimestamp(),
-                feeProtocol: zeroForOne ? (slot0Start.feeProtocol % 16) : (slot0Start.feeProtocol >> 4),
+                // stable-fee fork: protocol fee is taken from the stablecoin slot's nibble
+                feeProtocol: stableIsToken0 ? (slot0Start.feeProtocol % 16) : (slot0Start.feeProtocol >> 4),
                 secondsPerLiquidityCumulativeX128: 0,
                 tickCumulative: 0,
                 computedLatestObservation: false
@@ -626,13 +640,18 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
 
         bool exactInput = amountSpecified > 0;
 
+        // stable-fee fork: all fees are denominated in the stablecoin. The stable is the swap INPUT when buying RWA
+        // (fee on input, vanilla) and the swap OUTPUT when selling RWA (fee skimmed from output).
+        bool feeOnOutput = (zeroForOne != stableIsToken0);
+
         SwapState memory state =
             SwapState({
                 amountSpecifiedRemaining: amountSpecified,
                 amountCalculated: 0,
                 sqrtPriceX96: slot0Start.sqrtPriceX96,
                 tick: slot0Start.tick,
-                feeGrowthGlobalX128: zeroForOne ? feeGrowthGlobal0X128 : feeGrowthGlobal1X128,
+                // single accumulator tracks the stablecoin slot regardless of swap direction
+                feeGrowthGlobalX128: stableIsToken0 ? feeGrowthGlobal0X128 : feeGrowthGlobal1X128,
                 protocolFee: 0,
                 liquidity: cache.liquidityStart
             });
@@ -667,15 +686,20 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
                     : step.sqrtPriceNextX96,
                 state.liquidity,
                 state.amountSpecifiedRemaining,
-                fee
+                fee,
+                feeOnOutput
             );
 
+            // when fee is on the output (SELL), the fee is already carved out of step.amountOut by SwapMath and must
+            // NOT be added to the input-side accounting; when fee is on the input (BUY), use vanilla accounting.
             if (exactInput) {
-                state.amountSpecifiedRemaining -= (step.amountIn + step.feeAmount).toInt256();
+                state.amountSpecifiedRemaining -= (step.amountIn + (feeOnOutput ? 0 : step.feeAmount)).toInt256();
                 state.amountCalculated = state.amountCalculated.sub(step.amountOut.toInt256());
             } else {
                 state.amountSpecifiedRemaining += step.amountOut.toInt256();
-                state.amountCalculated = state.amountCalculated.add((step.amountIn + step.feeAmount).toInt256());
+                state.amountCalculated = state.amountCalculated.add(
+                    (step.amountIn + (feeOnOutput ? 0 : step.feeAmount)).toInt256()
+                );
             }
 
             // if the protocol fee is on, calculate how much is owed, decrement feeAmount, and increment protocolFee
@@ -709,8 +733,10 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
                     int128 liquidityNet =
                         ticks.cross(
                             step.tickNext,
-                            (zeroForOne ? state.feeGrowthGlobalX128 : feeGrowthGlobal0X128),
-                            (zeroForOne ? feeGrowthGlobal1X128 : state.feeGrowthGlobalX128),
+                            // the single live accumulator (state.feeGrowthGlobalX128) tracks the stable slot; the
+                            // other slot's global is unchanged during the swap
+                            (stableIsToken0 ? state.feeGrowthGlobalX128 : feeGrowthGlobal0X128),
+                            (stableIsToken0 ? feeGrowthGlobal1X128 : state.feeGrowthGlobalX128),
                             cache.secondsPerLiquidityCumulativeX128,
                             cache.tickCumulative,
                             cache.blockTimestamp
@@ -756,7 +782,8 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
 
         // update fee growth global and, if necessary, protocol fees
         // overflow is acceptable, protocol has to withdraw before it hits type(uint128).max fees
-        if (zeroForOne) {
+        // stable-fee fork: fees always accrue in the stablecoin slot; the RWA slot's accumulators never grow
+        if (stableIsToken0) {
             feeGrowthGlobal0X128 = state.feeGrowthGlobalX128;
             if (state.protocolFee > 0) protocolFees.token0 += state.protocolFee;
         } else {
@@ -767,6 +794,17 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
         (amount0, amount1) = zeroForOne == exactInput
             ? (amountSpecified - state.amountSpecifiedRemaining, state.amountCalculated)
             : (state.amountCalculated, amountSpecified - state.amountSpecifiedRemaining);
+
+        // stable-fee fork: on a fee-on-output (SELL) swap the stablecoin is the OUTPUT. With a zero-decimals RWA a
+        // tiny trade can produce a gross stable output that is fully consumed by the rounded-up fee, leaving the
+        // trader 0 net stable while still paying RWA input. Revert the whole swap rather than silently taking 100%
+        // of the output as fee. Net == 0 is the only case guarded; bounded per-step rounding on larger swaps that
+        // still deliver a positive net is acceptable (favors LPs).
+        if (feeOnOutput) {
+            int256 stableOut = stableIsToken0 ? amount0 : amount1;
+            int256 rwaIn = stableIsToken0 ? amount1 : amount0;
+            if (rwaIn > 0) require(stableOut < 0, 'ZNO');
+        }
 
         // do the transfers and collect payment
         if (zeroForOne) {
@@ -797,8 +835,10 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
         uint128 _liquidity = liquidity;
         require(_liquidity > 0, 'L');
 
-        uint256 fee0 = FullMath.mulDivRoundingUp(amount0, fee, 1e6);
-        uint256 fee1 = FullMath.mulDivRoundingUp(amount1, fee, 1e6);
+        // stable-fee fork: flash fees are charged only on the stablecoin; borrowing the RWA incurs no fee and never
+        // writes RWA fee state (invariant: no fee state in the RWA, ever).
+        uint256 fee0 = stableIsToken0 ? FullMath.mulDivRoundingUp(amount0, fee, 1e6) : 0;
+        uint256 fee1 = stableIsToken0 ? 0 : FullMath.mulDivRoundingUp(amount1, fee, 1e6);
         uint256 balance0Before = balance0();
         uint256 balance1Before = balance1();
 
@@ -817,17 +857,21 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
         uint256 paid0 = balance0After - balance0Before;
         uint256 paid1 = balance1After - balance1Before;
 
-        if (paid0 > 0) {
-            uint8 feeProtocol0 = slot0.feeProtocol % 16;
-            uint256 fees0 = feeProtocol0 == 0 ? 0 : paid0 / feeProtocol0;
-            if (uint128(fees0) > 0) protocolFees.token0 += uint128(fees0);
-            feeGrowthGlobal0X128 += FullMath.mulDiv(paid0 - fees0, FixedPoint128.Q128, _liquidity);
-        }
-        if (paid1 > 0) {
-            uint8 feeProtocol1 = slot0.feeProtocol >> 4;
-            uint256 fees1 = feeProtocol1 == 0 ? 0 : paid1 / feeProtocol1;
-            if (uint128(fees1) > 0) protocolFees.token1 += uint128(fees1);
-            feeGrowthGlobal1X128 += FullMath.mulDiv(paid1 - fees1, FixedPoint128.Q128, _liquidity);
+        // only the stablecoin side accrues fees; the RWA side is repaid principal-only (fee == 0 => paid == 0)
+        if (stableIsToken0) {
+            if (paid0 > 0) {
+                uint8 feeProtocol0 = slot0.feeProtocol % 16;
+                uint256 fees0 = feeProtocol0 == 0 ? 0 : paid0 / feeProtocol0;
+                if (uint128(fees0) > 0) protocolFees.token0 += uint128(fees0);
+                feeGrowthGlobal0X128 += FullMath.mulDiv(paid0 - fees0, FixedPoint128.Q128, _liquidity);
+            }
+        } else {
+            if (paid1 > 0) {
+                uint8 feeProtocol1 = slot0.feeProtocol >> 4;
+                uint256 fees1 = feeProtocol1 == 0 ? 0 : paid1 / feeProtocol1;
+                if (uint128(fees1) > 0) protocolFees.token1 += uint128(fees1);
+                feeGrowthGlobal1X128 += FullMath.mulDiv(paid1 - fees1, FixedPoint128.Q128, _liquidity);
+            }
         }
 
         emit Flash(msg.sender, recipient, amount0, amount1, paid0, paid1);
@@ -839,6 +883,9 @@ contract UniswapV3Pool is IUniswapV3Pool, NoDelegateCall {
             (feeProtocol0 == 0 || (feeProtocol0 >= 4 && feeProtocol0 <= 10)) &&
                 (feeProtocol1 == 0 || (feeProtocol1 >= 4 && feeProtocol1 <= 10))
         );
+        // stable-fee fork: protocol fees only ever accrue in the stablecoin slot (see swap()/flash()). Reject a
+        // non-zero protocol fee on the RWA slot so governance cannot set a dead value that silently does nothing.
+        require(stableIsToken0 ? feeProtocol1 == 0 : feeProtocol0 == 0, 'RWA_PF');
         uint8 feeProtocolOld = slot0.feeProtocol;
         slot0.feeProtocol = feeProtocol0 + (feeProtocol1 << 4);
         emit SetFeeProtocol(feeProtocolOld % 16, feeProtocolOld >> 4, feeProtocol0, feeProtocol1);

@@ -11,7 +11,10 @@ contract TestUniswapV3ReentrantCallee is IUniswapV3SwapCallback {
     string private constant expectedReason = 'LOK';
 
     function swapToReenter(address pool) external {
-        IUniswapV3Pool(pool).swap(address(0), false, 1, TickMath.MAX_SQRT_RATIO - 1, new bytes(0));
+        // stable-fee fork: use the BUY direction (zeroForOne, fee-on-input) so the outer swap reaches the callback.
+        // A tiny SELL would be rejected by the fee-on-output zero-net guard (ZNO) before the callback fires, which
+        // would mask the reentrancy (LOK) path this test exists to exercise.
+        IUniswapV3Pool(pool).swap(address(0), true, 1, TickMath.MIN_SQRT_RATIO + 1, new bytes(0));
     }
 
     function uniswapV3SwapCallback(

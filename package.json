@@ -54,6 +54,8 @@
   },
   "scripts": {
     "compile": "hardhat compile",
-    "test": "hardhat test"
+    "test": "hardhat test",
+    "deploy:stable-fee": "hardhat run scripts/deploy.ts",
+    "demo:stable-fee": "hardhat run scripts/demo.ts"
   }
 }
